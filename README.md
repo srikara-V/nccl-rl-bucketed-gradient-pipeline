@@ -74,6 +74,4 @@ Fine-tune pretrained SmolLM2-135M-Instruct or Qwen2.5-0.5B-Instruct with LoRA an
 
 On two CUDA GPUs, PyTorch DDP calls NCCL during backpropagation. The experiment compares one flat gradient all-reduce with smaller device-resident buckets under the same model, prompts, and sampling seeds. It measures when the first reduction is dispatched, how long the learner step takes, and whether the two runs produce the same rewards and adapter weights. The contribution is the controlled comparison of gradient scheduling during language model RL. Both configurations use NCCL's existing all-reduce API.
 
-**NCCL performance is pending a two-GPU CUDA run.** The GPU workflow collects separate timing data and Nsight Systems traces for measuring whether NCCL kernels overlap backward compute.
-
 [Experiment setup and two-GPU commands](experiments/llm_rl/README.md)
