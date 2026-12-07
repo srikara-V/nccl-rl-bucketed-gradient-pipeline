@@ -67,3 +67,7 @@ Each run uses two concurrent learner ranks producing the same 65,536 gradient el
 | `early-reduce-%` | Percentage of steps where the first reducer call began before all gradients were ready. |
 
 Use the repeated runs to see how CPU scheduling and submission overhead affect the measurements. A follow-up GPU experiment can use device-resident gradients and a CUDA trace to measure collective overlap, step time, and rollout p95 latency at fixed load.
+
+## Iteration 2 · Language model RL with NCCL
+
+Fine-tune downloadable SmolLM2 or Qwen checkpoints and compare a flat all-reduce with smaller device-resident gradient buckets. The experiment measures gradient dispatch, learner step time, held-out reward, and adapter parity. [Experiment setup and commands](experiments/llm_rl/README.md)
