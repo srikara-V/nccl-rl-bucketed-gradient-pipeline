@@ -5,6 +5,7 @@ import json
 import math
 import os
 import random
+from contextlib import nullcontext
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -43,6 +44,7 @@ def parse_args():
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--bucket-kib", type=int, default=512, help="DDP bucket cap, or 0 for one flat bucket")
     parser.add_argument("--cpu-threads", type=int, default=2)
+    parser.add_argument("--nvtx", action="store_true", help="mark backward passes for Nsight Systems")
     args = parser.parse_args()
     if args.steps < 3 or args.prompts < 1 or args.samples < 2:
         parser.error("need at least 3 steps, 1 prompt per step, and 2 samples per prompt")
@@ -189,7 +191,9 @@ def train(args, device, world_size, rank, backend):
         loss = -(log_probs.gather(1, actions) * (rewards - baseline)).mean()
         synchronize(device)
         backward_start = perf_counter()
-        loss.backward()
+        backward_range = torch.cuda.nvtx.range("rl_backward") if args.nvtx else nullcontext()
+        with backward_range:
+            loss.backward()
         optimizer.step()
         synchronize(device)
         end = perf_counter()
@@ -235,6 +239,8 @@ def main():
     device_type = args.device
     if device_type == "auto":
         device_type = "cuda" if torch.cuda.is_available() else "cpu"
+    if args.nvtx and device_type != "cuda":
+        raise SystemExit("--nvtx requires CUDA")
     if device_type == "cuda":
         if local_rank >= torch.cuda.device_count():
             raise SystemExit("each CUDA learner rank requires a visible GPU")
@@ -249,6 +255,8 @@ def main():
     backend = "none"
     if world_size > 1:
         backend = "nccl" if device.type == "cuda" else "gloo"
+        if backend == "nccl" and not dist.is_nccl_available():
+            raise SystemExit("distributed CUDA requires a PyTorch build with NCCL")
         dist.init_process_group(backend, device_id=device if device.type == "cuda" else None)
     try:
         train(args, device, world_size, rank, backend)

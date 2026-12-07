@@ -31,6 +31,11 @@ def max_adapter_difference(flat, bucketed):
 def compare(flat, bucketed):
     flat_config, flat_steps, flat_eval, flat_summary = read_run(flat)
     bucket_config, bucket_steps, bucket_eval, bucket_summary = read_run(bucketed)
+    if any(config["backend"] != "nccl" or config["world_size"] < 2
+           for config in (flat_config, bucket_config)):
+        raise ValueError("performance comparison requires NCCL on at least two CUDA learner ranks")
+    if flat_config.get("nvtx") or bucket_config.get("nvtx"):
+        raise ValueError("use unprofiled runs for the performance comparison")
     knobs = {"bucket_kib", "effective_bucket_kib"}
     differences = sorted(
         key for key in (flat_config.keys() | bucket_config.keys()) - knobs
@@ -40,8 +45,6 @@ def compare(flat, bucketed):
         raise ValueError(f"run settings differ: {', '.join(differences)}")
     if flat_config["bucket_kib"] != 0 or bucket_config["bucket_kib"] <= 0:
         raise ValueError("pass the run with --bucket-kib 0 first, followed by the smaller-cap run")
-    if flat_config["world_size"] < 2:
-        raise ValueError("the comparison requires at least two learner ranks")
 
     for version, flat_step in flat_steps.items():
         if flat_step["warmup"]:

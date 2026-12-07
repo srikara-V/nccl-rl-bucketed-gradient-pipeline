@@ -36,16 +36,31 @@ python experiments/llm_rl/compare.py \
 
 The comparison checks that every measured step communicated the same gradient bytes with one bucket in the flat run and multiple buckets in the bucketed run. It reports step and rollout latency, reward differences, and the largest absolute difference between the two saved adapters. DDP can rebuild its buckets during the first iterations, which is why the timing summary excludes two warmup steps.
 
-Each run writes `metrics.jsonl` and a reusable PEFT adapter and tokenizer under `adapter/`. Timing comes from learner rank 0. `rollout_ms` covers prompt batching, forward inference, sampling, and constructing the reward objective. `step_ms` additionally includes backward, gradient reduction, and the optimizer update. Bucket timestamps measure when the host dispatches the gradient reductions. Use a CUDA trace to measure actual overlap between GPU communication and computation. Rollout latency here is for synchronous learner batches.
+Each run writes `metrics.jsonl` and a reusable PEFT adapter and tokenizer under `adapter/`. Timing comes from learner rank 0. `rollout_ms` covers prompt batching, forward inference, sampling, and constructing the reward objective. `step_ms` additionally includes backward, gradient reduction, and the optimizer update. Bucket timestamps measure host dispatch. The performance comparator accepts unprofiled NCCL runs only.
+
+### Trace GPU overlap
+
+Collect a separate trace for each bucket configuration on the same GPUs. Nsight Systems traces the learner processes launched by `torchrun`. [Nsight Systems User Guide](https://docs.nvidia.com/nsight-systems/UserGuide/index.html)
+
+```sh
+mkdir -p runs/llm-rl
+for bucket in 0 512; do
+  CUDA_VISIBLE_DEVICES=0,1 nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+    --output="runs/llm-rl/trace-${bucket}" \
+    torchrun --standalone --nproc-per-node=2 experiments/llm_rl/train.py \
+    --device cuda --steps 8 --seed 42 --nvtx --bucket-kib "$bucket" \
+    --output "runs/llm-rl/profile-${bucket}" || break
+done
+```
+
+Open the two `.nsys-rep` reports and inspect GPU stream activity associated with an `rl_backward` range after the first two iterations. Compare when NCCL all-reduce kernels start, how much of their execution coincides with backward compute kernels on the same GPU, and how much collective work remains after the last backward compute kernel. Use the unprofiled runs for step-time comparisons.
 
 ### CPU smoke test
 
-The same workload can run in one CPU process without collectives, or across two CPU ranks with Gloo. Use the following two-rank command, then rerun with `--bucket-kib 0` and a fresh output path to exercise the comparison.
+The same workload can run in one CPU process without collectives, or across two CPU ranks with Gloo. Use this command to check the training path and adapter output on CPU.
 
 ```sh
 torchrun --nproc-per-node=2 --master-addr=127.0.0.1 --master-port=29619 \
   experiments/llm_rl/train.py --device cpu --steps 5 --prompts 4 \
   --bucket-kib 64 --output runs/llm-rl/cpu-bucketed
 ```
-
-In a 30-step, two-rank SmolLM2 run on Apple Silicon with seed 42 and the default batch size, Gloo observed one flat bucket and 14 buckets at the 512 KiB cap. The saved adapters were identical and held-out expected reward went from 0.251 to 0.275 in both runs. CUDA and NCCL performance remain unmeasured.
