@@ -1,0 +1,55 @@
+# NCCL RL Pipeline
+
+A Go prototype for starting gradient communication during backpropagation and running RL rollout inference independently of learner collectives. The trainer streams ready gradient buckets through a learner-only all-reduce and publishes a versioned policy once the entire optimizer step succeeds.
+
+## Run it
+
+Requires Go 1.23 or later. The reference backend and demo run on CPU with no dependencies beyond Go.
+
+```sh
+go test -race ./...
+go run ./cmd/bandit -steps 40 -bucket 2
+```
+
+The demo trains a contextual bandit with REINFORCE. Two rollout workers sample actions from a pinned policy, and two learners compute and submit gradient buckets. It repeats training with a single flat gradient buffer using the same random seeds and checks that the final weights match.
+
+## How it works
+
+1. Learners submit contiguous gradient buckets as they become available. Submissions can arrive out of order, including across ranks.
+2. The scheduler launches bucket zero as soon as all learner ranks submit it. It then reduces later buckets in index order. A missing earlier bucket holds back later ones, even when those later buckets are ready. This preserves a deterministic launch order and gives producers a predictable order to target.
+3. The reducer sums corresponding elements across learners. The trainer divides by the learner count and applies SGD to a private copy of the weights. This assumes equal-sized minibatches and one gradient vector for the same base policy.
+4. Rollout workers grab a consistent copy of the latest committed policy without waiting for a collective. Trajectories carry their policy version. The demo uses a strict on-policy gate, so a trajectory sampled from an older version cannot be silently reused in a newer step.
+5. After the last successful reduction, the trainer publishes the new policy in one atomic operation. Cancellation or reducer failure before publication preserves the prior version.
+
+A flat all-reduce and a sequence of bucket all-reduces communicate the same number of gradient elements. Bucketing changes *when* communication can start. It adds launches and can expose head-of-line blocking, so bucket size and order matter. This is scheduling above NCCL's existing all-reduce API. Every learner rank still participates in every bucket. Rollout workers are outside the learner communicator. [NCCL collective semantics](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html)
+
+## What the tests demonstrate
+
+| Test | Evidence |
+| --- | --- |
+| Bucketed versus flat update | One-element buckets, a partial tail, and a single bucket all produce the same expected SGD weights across two ranks. |
+| Early collective and independent rollout reads | An instrumented reducer enters bucket zero before the final bucket has arrived. A rollout reads the previous policy while that collective is deliberately blocked. |
+| Publication and version safety | Late-bucket failure leaves the old policy intact. A stale rollout version and duplicate rank submissions are rejected. |
+| Missing learner | Cancellation releases a step waiting for a rank, and a retry can commit on the same trainer. |
+| Two-GPU integration | An opt-in test runs the same bucketed step on the CPU reference and on two NCCL ranks and checks the resulting weights. |
+
+## Linux and NCCL
+
+The optional cgo backend initializes a learner communicator with `ncclCommInitAll`, reuses one device buffer and CUDA stream per rank, and uses grouped `ncclAllReduce` calls from a single host thread. Rank 0 returns the host-side sum for the Go optimizer. [NCCL group-call requirements](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/groups.html)
+
+On Linux, install CUDA and NCCL development headers and shared libraries and expose two GPUs. Adjust the following paths for your installation. The example assumes NCCL is installed in the system include and library paths.
+
+```sh
+CGO_ENABLED=1 \
+CGO_CFLAGS="-I/usr/local/cuda/include" \
+CGO_LDFLAGS="-L/usr/local/cuda/lib64" \
+LD_LIBRARY_PATH="/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}" \
+CUDA_VISIBLE_DEVICES=0,1 NCCL_TEST_GPUS=2 \
+go test -tags nccl -run TestTwoGPUBucketedStep -v -timeout 2m ./nccl
+```
+
+The native path is single-process, single-node, and uses host-staged FP32 gradients. An in-flight blocking CUDA/NCCL call can outlive cancellation. The Go scheduler observes cancellation before launching the next bucket and before publishing a policy. CPU tests establish scheduling and correctness properties. GPU compilation, GPU correctness, and distributed throughput remain unverified.
+
+## Profiling experiment
+
+Compare a single bucket with several bucket sizes on the same learner workload and devices. Record first collective launch relative to the last gradient becoming ready, end-to-end step time, and rollout p95 latency at fixed load. Control for rank count, model, minibatch size, and sample reuse. The CPU test establishes that early launch is possible. A device-resident gradient producer and a CUDA trace would establish whether it reduces step time on a real workload.
