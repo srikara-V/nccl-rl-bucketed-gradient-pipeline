@@ -50,6 +50,20 @@ go test -tags nccl -run TestTwoGPUBucketedStep -v -timeout 2m ./nccl
 
 The native path is single-process, single-node, and uses host-staged FP32 gradients. An in-flight blocking CUDA/NCCL call can outlive cancellation. The Go scheduler observes cancellation before launching the next bucket and before publishing a policy. CPU tests establish scheduling and correctness properties. GPU compilation, GPU correctness, and distributed throughput remain unverified.
 
-## Profiling experiment
+## Iteration 1 · CPU bucket profiling
 
-Compare a single bucket with several bucket sizes on the same learner workload and devices. Record first collective launch relative to the last gradient becoming ready, end-to-end step time, and rollout p95 latency at fixed load. Control for rank count, model, minibatch size, and sample reuse. The CPU test establishes that early launch is possible. A device-resident gradient producer and a CUDA trace would establish whether it reduces step time on a real workload.
+Run the bucket-size sweep on the CPU reference backend:
+
+```sh
+go test -run '^$' -bench '^BenchmarkGradientBuckets$' -count=5 .
+```
+
+Each run uses two concurrent learner ranks producing the same 65,536 gradient elements per rank. The sweep compares one flat buffer with buckets of 16,384, 4,096, and 1,024 elements.
+
+| Metric | Interpretation |
+| --- | --- |
+| `ns/op` | Average elapsed time per training step, including gradient production, submission, reduction, and policy publication. |
+| `first-reduce-lead-ns/op` | Average signed lead of the first reducer call relative to the last rank finishing gradient production. Positive values indicate an early start. |
+| `early-reduce-%` | Percentage of steps where the first reducer call began before all gradients were ready. |
+
+Use the repeated runs to see how CPU scheduling and submission overhead affect the measurements. A follow-up GPU experiment can use device-resident gradients and a CUDA trace to measure collective overlap, step time, and rollout p95 latency at fixed load.
