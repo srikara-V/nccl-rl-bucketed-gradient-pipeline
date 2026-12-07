@@ -70,4 +70,10 @@ Use the repeated runs to see how CPU scheduling and submission overhead affect t
 
 ## Iteration 2 · Language model RL with NCCL
 
-Fine-tune downloadable SmolLM2 or Qwen checkpoints and compare a flat all-reduce with smaller device-resident gradient buckets. The experiment measures gradient dispatch, learner step time, held-out reward, and adapter parity. [Experiment setup and commands](experiments/llm_rl/README.md)
+Fine-tune pretrained SmolLM2-135M-Instruct or Qwen2.5-0.5B-Instruct with LoRA and REINFORCE. The model samples multiple-choice arithmetic answers and receives a reward based on whether each answer is correct.
+
+On two CUDA GPUs, PyTorch DDP calls NCCL during backpropagation. The experiment compares one flat gradient all-reduce with smaller device-resident buckets under the same model, prompts, and sampling seeds. It measures when the first reduction is dispatched, how long the learner step takes, and whether the two runs produce the same rewards and adapter weights. The contribution is the controlled comparison of gradient scheduling during language model RL. Both configurations use NCCL's existing all-reduce API.
+
+**Verified on CPU.** In a 30-step SmolLM2 run with two Gloo ranks, one flat bucket and 14 smaller buckets produced identical final adapter weights. Held-out expected reward rose from 25.1% to 27.5% in both runs. Qwen also completed a CPU training smoke test. CUDA and NCCL performance remain unmeasured.
+
+[Experiment setup and two-GPU commands](experiments/llm_rl/README.md)
